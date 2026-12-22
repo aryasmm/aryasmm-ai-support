@@ -8,7 +8,7 @@ app = FastAPI(title="AryaSMM Advanced AI Support")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-MODEL = os.getenv("OPENAI_MODEL", "gpt-6")
+MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 PANEL_URL = os.getenv("SMM_PANEL_URL", "").rstrip("/")
 PANEL_KEY = os.getenv("SMM_PANEL_API_KEY", "")
 BUSINESS_INFO = os.getenv("BUSINESS_INFO", """
