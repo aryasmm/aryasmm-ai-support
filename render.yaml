@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: aryasmm-ai-support
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-6
+      - key: SMM_PANEL_URL
+        sync: false
+      - key: SMM_PANEL_API_KEY
+        sync: false
+      - key: BUSINESS_INFO
+        sync: false

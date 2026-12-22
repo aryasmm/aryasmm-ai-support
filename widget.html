@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AryaSMM AI Support</title>
+<style>
+:root{--brand:#6d28d9}body{font-family:system-ui,Arial;margin:0;background:#f7f7fb;color:#222}
+#launcher{position:fixed;right:20px;bottom:20px;background:var(--brand);color:#fff;border:0;border-radius:50%;width:62px;height:62px;font-size:25px;box-shadow:0 6px 22px #0003;cursor:pointer}
+#chat{display:none;position:fixed;right:20px;bottom:95px;width:min(360px,calc(100vw - 30px));height:520px;max-height:75vh;background:white;border-radius:18px;box-shadow:0 10px 40px #0003;overflow:hidden;flex-direction:column}
+header{background:var(--brand);color:white;padding:16px;font-weight:700}#messages{padding:14px;overflow:auto;flex:1}.bubble{padding:10px 12px;margin:8px 0;border-radius:12px;max-width:85%;white-space:pre-wrap}.bot{background:#f0eaff}.user{background:#e7f1ff;margin-left:auto}form{display:flex;border-top:1px solid #eee;padding:10px;gap:8px}input{flex:1;min-width:0;border:1px solid #ddd;border-radius:10px;padding:12px}form button{background:var(--brand);color:white;border:0;border-radius:10px;padding:0 15px}
+</style></head><body>
+<button id="launcher" aria-label="Open AryaSMM support">💬</button>
+<section id="chat"><header>AryaSMM AI Support <small style="display:block;font-weight:400">Hindi • English • 24/7</small></header><div id="messages"><div class="bubble bot">Hi! Welcome to AryaSMM support. How can I help?</div></div>
+<form id="form"><input id="text" placeholder="Type your message…" autocomplete="off"><button>Send</button></form></section>
+<script>
+const chat=document.getElementById('chat'), launcher=document.getElementById('launcher'), messages=document.getElementById('messages'), input=document.getElementById('text');
+let history=[];
+launcher.onclick=()=>{chat.style.display=chat.style.display==='flex'?'none':'flex';};
+function add(text,who){let d=document.createElement('div');d.className='bubble '+who;d.textContent=text;messages.appendChild(d);messages.scrollTop=messages.scrollHeight;}
+document.getElementById('form').onsubmit=async e=>{e.preventDefault();let text=input.value.trim();if(!text)return;input.value='';add(text,'user');history.push({role:'user',content:text});let wait=document.createElement('div');wait.className='bubble bot';wait.textContent='Typing…';messages.appendChild(wait);
+try{let r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:history})});let data=await r.json();wait.textContent=data.reply;history.push({role:'assistant',content:data.reply});}catch(err){wait.textContent='Connection error. Please try again.';}messages.scrollTop=messages.scrollHeight;};
+</script></body></html>
