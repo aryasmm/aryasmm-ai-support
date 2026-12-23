@@ -5,12 +5,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 app = FastAPI(title="AryaSMM Advanced AI Support")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
+AUTH_SECRET = os.getenv("AUTH_SECRET", "")
+TOKEN_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 
 ALLOWED_ORIGINS = ["https://aryasmm.com", "https://www.aryasmm.com"]
 
@@ -30,7 +33,7 @@ AryaSMM is a social media marketing services panel at https://aryasmm.com.
 Support languages: Hindi, Hinglish, and English.
 Help with general panel questions and order status.
 Never invent prices, service IDs, guarantees, refill/cancel results, or order statuses.
-Never ask for passwords, OTPs, payment card details, or API keys.
+Never ask for passwords, OTPs, payment card details, or API keys. Ask for registered email only for first-time email verification; after verification, customer can use order IDs without repeatedly typing email, while their verification token remains valid for 30 days.
 Order lookup requires order ID plus the registered account email.
 Order data comes from an imported snapshot, not live panel data; status may have changed since import.
 Refill and cancellation are not enabled; never claim they were performed.
@@ -54,6 +57,8 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=20)
+    email: str | None = None
+    verification_token: str | None = None
 
 async def get_pool():
     global _pool
@@ -79,6 +84,31 @@ def extract_order_id(text):
 def extract_email(text):
     match = re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text or "", re.I)
     return match.group(0).strip().lower() if match else None
+
+def make_email_token(email):
+    if not AUTH_SECRET:
+        raise RuntimeError("AUTH_SECRET is not configured")
+    serializer = URLSafeTimedSerializer(AUTH_SECRET, salt="aryasmm-customer-email")
+    return serializer.dumps(email.lower().strip())
+
+def read_email_token(token):
+    if not AUTH_SECRET:
+        raise RuntimeError("AUTH_SECRET is not configured")
+    serializer = URLSafeTimedSerializer(AUTH_SECRET, salt="aryasmm-customer-email")
+    try:
+        return serializer.loads(token, max_age=TOKEN_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+
+async def verify_registered_email(email):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        return await conn.fetchval("""
+            SELECT EXISTS(
+                SELECT 1 FROM public.arya_customer_email_snapshot
+                WHERE lower(trim(email)) = $1
+            )
+        """, email.lower().strip())
 
 async def lookup_order(order_id, email):
     pool = await get_pool()
@@ -166,13 +196,29 @@ async def chat(payload: ChatRequest):
 
     order_id = extract_order_id(latest_user_text)
     email = extract_email(latest_user_text)
+    verified_email = read_email_token(payload.verification_token) if payload.verification_token else None
 
-    if order_id and not email:
-        return {"reply": "Order status check ke liye Order ID aur AryaSMM account ka registered email ek hi message mein bhejein. Password ya OTP share na karein."}
-
-    if order_id and email:
+    # First-time customer sends their registered email once; issue a signed 30-day token.
+    if email and not verified_email:
         try:
-            order = await lookup_order(order_id, email)
+            is_registered = await verify_registered_email(email)
+            if not is_registered:
+                return {"reply": "Ye email AryaSMM ke imported customer records me nahi mila. Registered email check karein ya human support se contact karein."}
+            token = make_email_token(email)
+            return {
+                "reply": "Email verify ho gaya! Ab agle 30 din aap sirf Order ID bhej kar status check kar sakte hain.",
+                "verification_token": token,
+                "verified_email": email
+            }
+        except Exception:
+            return {"reply": "Email verification abhi nahi ho pa rahi. Kripya human support se contact karein."}
+
+    if order_id and not verified_email:
+        return {"reply": "Pehli baar order status check karne ke liye apna AryaSMM registered email bhejein. Verify hone ke baad 30 din tak sirf Order ID bhejna hoga."}
+
+    if order_id and verified_email:
+        try:
+            order = await lookup_order(order_id, verified_email)
         except Exception:
             return {"reply": "Abhi order record check nahi ho pa raha. Kripya AryaSMM human support se contact karein."}
 
