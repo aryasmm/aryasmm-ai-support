@@ -149,6 +149,7 @@ async def health():
         "status": "ok",
         "openai_configured": bool(OPENAI_API_KEY),
         "database_configured": bool(DATABASE_URL),
+        "email_verification_configured": bool(AUTH_SECRET),
     }
 
 @app.get("/db-check")
@@ -200,18 +201,21 @@ async def chat(payload: ChatRequest):
 
     # First-time customer sends their registered email once; issue a signed 30-day token.
     if email and not verified_email:
+        if not AUTH_SECRET:
+            return {"reply": "Email verification setup incomplete hai (AUTH_SECRET missing). AryaSMM support team ko configuration fix karni hogi."}
         try:
             is_registered = await verify_registered_email(email)
             if not is_registered:
-                return {"reply": "Ye email AryaSMM ke imported customer records me nahi mila. Registered email check karein ya human support se contact karein."}
+                return {"reply": "Ye email imported AryaSMM customer records me nahi mila. Apne account ka registered email check karein, ya human support se contact karein."}
             token = make_email_token(email)
             return {
                 "reply": "Email verify ho gaya! Ab agle 30 din aap sirf Order ID bhej kar status check kar sakte hain.",
                 "verification_token": token,
                 "verified_email": email
             }
-        except Exception:
-            return {"reply": "Email verification abhi nahi ho pa rahi. Kripya human support se contact karein."}
+        except Exception as exc:
+            print(f"Email verification backend error: {type(exc).__name__}: {exc}")
+            return {"reply": "Email verification database se complete nahi ho pa rahi. Render Logs me Email verification backend error check karein."}
 
     if order_id and not verified_email:
         return {"reply": "Pehli baar order status check karne ke liye apna AryaSMM registered email bhejein. Verify hone ke baad 30 din tak sirf Order ID bhejna hoga."}
