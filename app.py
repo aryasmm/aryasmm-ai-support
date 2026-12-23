@@ -115,11 +115,11 @@ async def db_check():
     Safe database diagnostics: lists public table names, column names,
     and approximate row counts only. No customer/order values are returned.
     """
-    if db_pool is None:
+    if pool is None:
         return {"database_connected": False, "error": "Database pool is not initialized"}
 
     try:
-        async with db_pool.acquire() as conn:
+        async with pool.acquire() as conn:
             db_name = await conn.fetchval("SELECT current_database()")
 
             tables = await conn.fetch("""
