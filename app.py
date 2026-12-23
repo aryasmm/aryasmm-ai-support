@@ -111,12 +111,18 @@ async def health():
 # Safe database diagnostic: reveals database name and public table names only.
 @app.get("/db-check")
 async def db_check():
-    try:
-        pool = await get_pool()
+    """
+    Safe database diagnostics: lists public table names, column names,
+    and approximate row counts only. No customer/order values are returned.
+    """
+    if db_pool is None:
+        return {"database_connected": False, "error": "Database pool is not initialized"}
 
-        async with pool.acquire() as connection:
-            db_name = await connection.fetchval("SELECT current_database()")
-            tables = await connection.fetch("""
+    try:
+        async with db_pool.acquire() as conn:
+            db_name = await conn.fetchval("SELECT current_database()")
+
+            tables = await conn.fetch("""
                 SELECT table_name
                 FROM information_schema.tables
                 WHERE table_schema = 'public'
@@ -124,79 +130,41 @@ async def db_check():
                 ORDER BY table_name
             """)
 
-        return {
-            "database_connected": True,
-            "database_name": db_name,
-            "tables": [row["table_name"] for row in tables],
-        }
+            result = []
+            for row in tables:
+                table_name = row["table_name"]
 
+                columns = await conn.fetch("""
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = $1
+                    ORDER BY ordinal_position
+                """, table_name)
+
+                # Table name comes from information_schema, quote it safely.
+                safe_table = '"' + table_name.replace('"', '""') + '"'
+                count = await conn.fetchval(
+                    f"SELECT COUNT(*) FROM public.{safe_table}"
+                )
+
+                result.append({
+                    "table": table_name,
+                    "columns": [col["column_name"] for col in columns],
+                    "row_count": count
+                })
+
+            return {
+                "database_connected": True,
+                "database_name": db_name,
+                "tables": result
+            }
     except Exception:
-        # Do not expose credentials, SQL, or internal exception details.
+        # Avoid exposing connection strings, SQL details, or customer data.
         return {
             "database_connected": False,
-            "message": "Database connection or query failed. Check Render logs privately.",
+            "error": "Database diagnostic failed. Check Render logs."
         }
-
-
-def extract_order_id(text: str):
-    # Order numbers are standalone numbers with at least five digits.
-    match = re.search(r"(?<!\d)(\d{5,})(?!\d)", text)
-    return match.group(1) if match else None
-
-
-def extract_email(text: str):
-    match = re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", text, re.I)
-    return match.group(0).strip().lower() if match else None
-
-
-async def lookup_order(order_id: str, email: str):
-    """
-    This query assumes PostgreSQL contains these tables/columns:
-      orders: ID, UserID, ServiceID, Status, Quantity, Remains,
-              StartCount, CreatedAt, UpdatedAt
-      customers: ID, Email
-
-    The SQL dump's original users table used Name/Email and ID; if your
-    PostgreSQL import retained different names, adjust this query to match.
-    """
-
-    pool = await get_pool()
-
-    query = """
-        SELECT
-            o."ID" AS order_id,
-            o."Status" AS status,
-            o."ServiceID" AS service_id,
-            o."Quantity" AS quantity,
-            o."Remains" AS remains,
-            o."StartCount" AS start_count,
-            o."CreatedAt" AS created_at,
-            o."UpdatedAt" AS updated_at
-        FROM public.orders AS o
-        INNER JOIN public.customers AS c
-            ON c."ID" = o."UserID"
-        WHERE o."ID"::text = $1
-          AND lower(trim(c."Email")) = lower(trim($2))
-        LIMIT 1
-    """
-
-    async with pool.acquire() as connection:
-        row = await connection.fetchrow(query, order_id, email)
-
-    if not row:
-        return None
-
-    return {
-        "order_id": str(row["order_id"]),
-        "status": str(row["status"] or "Unknown"),
-        "service_id": str(row["service_id"]) if row["service_id"] is not None else None,
-        "quantity": int(row["quantity"]) if row["quantity"] is not None else None,
-        "remains": int(row["remains"]) if row["remains"] is not None else None,
-        "start_count": int(row["start_count"]) if row["start_count"] is not None else None,
-        "created_at": str(row["created_at"]) if row["created_at"] is not None else None,
-        "updated_at": str(row["updated_at"]) if row["updated_at"] is not None else None,
-    }
-
 
 @app.post("/chat")
 async def chat(payload: ChatRequest):
