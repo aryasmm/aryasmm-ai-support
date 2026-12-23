@@ -1,6 +1,9 @@
 import os
 import re
+import json
 import asyncpg
+from typing import List, Literal
+from pydantic import BaseModel, Field
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,50 +23,42 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 client = AsyncOpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
+_pool = None
 
 BUSINESS_INFO = os.getenv("BUSINESS_INFO", """
 Business Name: AryaSMM
 Website: https://aryasmm.com
 Business Type: Social Media Marketing Services Panel.
 Support Languages: Hindi, Hinglish and English.
-Support Topics: Instagram, Facebook, Telegram services, order status,
-refill requests, cancellation requests, service information, payment and balance issues.
-Rules: Never invent prices, service IDs, guarantees, policies or order status.
-Never ask for passwords, OTPs, card details or API keys.
-For order status, ask for numeric order ID and registered account email.
-If data is unavailable, direct the customer to human support.
+Support Topics: Instagram, Facebook, Telegram services; order status; refill/cancellation requests; service information; payment and balance issues.
+Rules: Never invent prices, service IDs, order status, delivery times, guarantees, refunds, or policies. If unavailable, direct the customer to human support. Never ask for passwords, OTPs, card data, or API keys. For order status, ask for numeric order ID and registered account email. Do not expose customer emails, IDs, other orders, internal database details, or credentials.
 """)
 
 SYSTEM_PROMPT = f"""
 You are AryaSMM's official AI customer support assistant.
-Answer in the customer's language (Hindi, Hinglish or English), briefly and politely.
-Use only verified order lookup results supplied in this conversation.
-Never invent prices, order status, guarantees, refill/cancel success or policies.
-Never ask for passwords, OTPs, payment card data or API keys.
-For order status, ask the customer for numeric order ID and registered email.
-Do not reveal customer email, customer ID, other orders, internal database details or SQL.
-Do not claim refill/cancellation is available; those actions are not enabled.
-If a lookup fails, advise human support.
+Reply briefly and professionally in the customer's language (Hindi, Hinglish, or English).
+Use only verified order lookup results included in the conversation. Never invent order status, price, guarantee, delivery time, refill or cancellation success.
+For order status, request both the numeric order ID and registered account email.
+Never reveal another customer's information or internal database details.
+Never request passwords, OTPs, card details, or API keys.
+If lookup fails, tell the customer to contact human support.
 Business information:
 {BUSINESS_INFO}
 """
 
-# Imported PostgreSQL schema expected:
-# orders(order_id, status, customer_id, service_id, quantity, remains,
-#        start_count, created_at, updated_at)
-# customers(customer_id, email)
-# This imported database is a snapshot, not live panel data.
-_pool = None
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+class ChatRequest(BaseModel):
+    messages: List[ChatMessage] = Field(min_length=1, max_length=12)
 
 async def get_pool():
     global _pool
     if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL is not configured")
+        raise RuntimeError("DATABASE_URL not configured")
     if _pool is None:
-        _pool = await asyncpg.create_pool(
-            DATABASE_URL, min_size=1, max_size=5,
-            command_timeout=15, ssl="require"
-        )
+        _pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5, command_timeout=15)
     return _pool
 
 @app.on_event("shutdown")
@@ -75,127 +70,100 @@ async def close_pool():
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
-    with open("widget.html", encoding="utf-8") as f:
-        return HTMLResponse(f.read())
+    try:
+        with open("widget.html", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    except FileNotFoundError:
+        return HTMLResponse("<h2>AryaSMM AI Support API is running</h2>")
 
 @app.get("/health")
 async def health():
     return {
         "status": "ok",
         "openai_configured": bool(OPENAI_API_KEY),
-        "database_configured": bool(DATABASE_URL),
+        "database_configured": bool(DATABASE_URL)
     }
 
-def extract_order_id(text):
-    matches = re.findall(r"(?<!\d)\d{1,15}(?!\d)", text)
-    return matches[-1] if matches else None
+def extract_order_id(text: str):
+    match = re.search(r"\b\d{1,15}\b", text)
+    return match.group(0) if match else None
 
-def extract_email(text):
-    matches = re.findall(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", text)
-    return matches[-1].lower() if matches else None
+def extract_email(text: str):
+    match = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text)
+    return match.group(0).lower() if match else None
 
-async def lookup_order(order_id, email):
+async def lookup_order(order_id: str, email: str):
     pool = await get_pool()
+    # Expected imported schema: orders(order_id, status, customer_id, service_id,
+    # quantity, remains, start_count, created_at, updated_at)
+    # customers(customer_id, email). Only select minimum required fields.
     async with pool.acquire() as conn:
         row = await conn.fetchrow("""
-            SELECT o.order_id, o.status, o.service_id, o.quantity,
-                   o.remains, o.start_count, o.created_at, o.updated_at
+            SELECT o.order_id, o.status, o.service_id, o.quantity, o.remains,
+                   o.start_count, o.created_at, o.updated_at
             FROM orders o
             JOIN customers c ON c.customer_id = o.customer_id
-            WHERE o.order_id::text = $1
-              AND lower(trim(c.email)) = lower(trim($2))
+            WHERE o.order_id = $1
+              AND LOWER(c.email) = LOWER($2)
             LIMIT 1
         """, order_id, email)
-
     if not row:
         return None
-
-    return {
-        "order_id": str(row["order_id"]),
-        "status": str(row["status"]) if row["status"] is not None else "Unknown",
-        "service_id": str(row["service_id"]) if row["service_id"] is not None else None,
-        "quantity": row["quantity"],
-        "remains": row["remains"],
-        "start_count": row["start_count"],
-        "created_at": str(row["created_at"]) if row["created_at"] is not None else None,
-        "updated_at": str(row["updated_at"]) if row["updated_at"] is not None else None,
-    }
+    return dict(row)
 
 @app.post("/chat")
-async def chat(request: Request):
+async def chat(data: ChatRequest):
     if not client:
         return {"reply": "AI support is temporarily unavailable. Please contact human support."}
 
-    try:
-        data = await request.json()
-        messages = data.get("messages", [])
-        if not isinstance(messages, list):
-            return {"reply": "Please send a valid message."}
+    clean = [{"role": m.role, "content": m.content} for m in data.messages]
+    latest_user = next((m["content"] for m in reversed(clean) if m["role"] == "user"), "")
+    all_user_text = " ".join(m["content"] for m in clean if m["role"] == "user")
 
-        clean = []
-        for m in messages[-12:]:
-            if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
-                continue
-            content = str(m.get("content", ""))[:4000]
-            if content.strip():
-                clean.append({"role": m["role"], "content": content})
+    # If customer is asking about status and has supplied order ID + email,
+    # perform ownership-verified database lookup before asking AI to respond.
+    status_intent = any(w in latest_user.lower() for w in [
+        "status", "order", "track", "where is", "check order",
+        "ऑर्डर", "स्टेटस", "कहाँ", "कहा", "चेक"
+    ])
+    order_id = extract_order_id(all_user_text)
+    email = extract_email(all_user_text)
+    lookup_context = ""
 
-        if not clean:
-            return {"reply": "Hi! Welcome to AryaSMM support. How can I help you?"}
-
-        user_text = " ".join(m["content"] for m in clean if m["role"] == "user")
-        latest_user = next((m["content"] for m in reversed(clean) if m["role"] == "user"), "")
-        lower_latest = latest_user.lower()
-
-        order_intent = any(term in lower_latest for term in [
-            "order status", "status of order", "check order", "my order",
-            "order kaha", "order ka status", "status bata", "mera order",
-            "ऑर्डर स्टेटस", "ऑर्डर का स्टेटस", "ऑर्डर कहाँ"
-        ])
-
-        if order_intent:
-            order_id = extract_order_id(user_text)
-            email = extract_email(user_text)
-
-            if not order_id:
-                return {"reply": "Order status check karne ke liye apna numeric Order ID bhejein."}
-            if not email:
-                return {"reply": "Security ke liye order ID ke saath AryaSMM account ka registered email bhi bhejein."}
-
-            try:
-                result = await lookup_order(order_id, email)
-            except Exception as e:
-                print("Database lookup error:", repr(e))
-                return {"reply": "Order database abhi access nahi ho pa raha. Please thodi der baad human support se contact karein."}
-
-            if not result:
-                return {"reply": "Order ID aur registered email ka match nahi mila. Details check karein ya human support se contact karein."}
-
-            return {
-                "reply": (
-                    f"Order ID: {result['order_id']}\n"
-                    f"Status: {result['status']}\n"
-                    f"Service ID: {result['service_id'] or 'N/A'}\n"
-                    f"Quantity: {result['quantity']}\n"
-                    f"Remains: {result['remains']}\n"
-                    f"Start count: {result['start_count']}\n"
-                    f"Created: {result['created_at'] or 'N/A'}\n"
-                    f"Last updated in database: {result['updated_at'] or 'N/A'}\n\n"
-                    "Note: Ye imported database snapshot ka data hai; live status change ho sakta hai."
-                )
-            }
-
-        try:
-            response = await client.chat.completions.create(
-                model=MODEL,
-                messages=[{"role": "system", "content": SYSTEM_PROMPT}] + clean,
-                temperature=0.2,
+    if status_intent:
+        if not order_id or not email:
+            lookup_context = (
+                "\nSystem note: Order status lookup requires both numeric order ID "
+                "and registered account email. Ask customer for whichever is missing."
             )
-            return {"reply": response.choices[0].message.content or "How can I help you?"}
-        except Exception as e:
-            print("OpenAI error:", repr(e))
-            return {"reply": "Sorry, AI support is temporarily unavailable. Please contact human support."}
+        else:
+            try:
+                order = await lookup_order(order_id, email)
+                if order:
+                    # Only give AI the matching order's status fields, not customer email.
+                    lookup_context = "\nVerified matching order data: " + json.dumps(
+                        order, default=str, ensure_ascii=False
+                    )
+                else:
+                    lookup_context = (
+                        "\nSystem note: No order matched this order ID and registered email. "
+                        "Do not disclose whether the ID or email separately exists. "
+                        "Ask the customer to verify details or contact human support."
+                    )
+            except Exception as e:
+                print("Order lookup error:", repr(e))
+                lookup_context = (
+                    "\nSystem note: Order database lookup is temporarily unavailable. "
+                    "Do not guess. Direct customer to human support."
+                )
 
+    try:
+        response = await client.chat.completions.create(
+            model=MODEL,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT + lookup_context}] + clean,
+            temperature=0.2,
+        )
+        return {"reply": response.choices[0].message.content or "How can I help you?"}
     except Exception as e:
-        print("Chat error:", repr(e))
+        print("OpenAI chat error:", repr(e))
         return {"reply": "Sorry, support is temporarily unavailable. Please contact AryaSMM human support."}
