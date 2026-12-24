@@ -262,7 +262,7 @@ async def get_panel_services():
     _service_cache["fetched_at"] = time.time()
     return items
 
-def find_service_matches(query, services, limit=8):
+def find_service_matches(query, services, limit=5):
     """Simple keyword relevance; catalog values remain authoritative, not AI guesses."""
     words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", query) if len(w) > 2]
     # Common platform/topic synonyms help customer phrasing match panel names.
@@ -423,7 +423,9 @@ async def chat(payload: ChatRequest):
                     + "\nExplain rates/min/max/refill/cancel only as shown. Do not claim a service is best, fastest, "
                     + "guaranteed, or high quality unless that exact claim is supported by verified public policy. "
                     + "If results are ambiguous, ask which platform/service type the customer means. "
-                    + "Do not expose API credentials or internal integration details."
+                    + "Do not expose API credentials or internal integration details. "
+                    + "Keep your customer-facing text short (1-2 sentences); the frontend will render these "
+                    + "matching services as separate service cards, so do not repeat every field in a long list."
                 )
             else:
                 service_context = (
