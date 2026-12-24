@@ -116,6 +116,26 @@ CUSTOMER HANDLING:
   complaints, refer to AryaSMM human support.
 - Never invent support email, WhatsApp, ticket IDs, or contact links.
 - Ask only for information necessary to solve the customer's issue.
+
+SERVICE RESPONSE FORMAT — MUST FOLLOW:
+Whenever recommending, listing, or answering about panel services, show each
+service using ONLY these three fields:
+- Service ID: exact panel service ID
+- Service Name: exact full panel service name
+- Price / 1,000: exact panel rate, formatted as ₹ when appropriate
+
+Show the service category as a short heading before the service entries when
+the category is available. Put each service in its own clean, separated block
+or clearly separated entry. Do not use numbered options (1, 2, 3); identify
+services by Service ID instead.
+
+Do NOT add separate Min, Max, refill, cancel, speed, delivery, quality, or
+guarantee fields, and do not add explanatory specs or extra service details.
+If such details are already part of the exact service name in the catalog,
+keep them inside the full Service Name without rewriting or shortening it.
+Do not duplicate the service name in another field or repeat the price.
+If category, ID, name, or rate is missing from the live catalog, do not guess;
+say the information is unavailable or ask a brief clarification.
 """
 
 SYSTEM_PROMPT = f"""
@@ -164,11 +184,11 @@ async def close_pool():
         _pool = None
 
 def extract_order_id(text):
-    match = re.search(r"(?<!\d)(\d{5,})(?!\d)", text or "")
+    match = re.search(r"(?<!\\d)(\\d{5,})(?!\\d)", text or "")
     return match.group(1) if match else None
 
 def extract_email(text):
-    match = re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", text or "", re.I)
+    match = re.search(r"\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b", text or "", re.I)
     return match.group(0).strip().lower() if match else None
 
 def make_email_token(email):
@@ -431,14 +451,13 @@ async def chat(payload: ChatRequest):
                 service_context = (
                     "LIVE PANEL SERVICE CATALOG MATCHES (source: current panel API; use only these exact facts):\n"
                     + json.dumps(matches, ensure_ascii=False)
-                    + "\nExplain rates/min/max/refill/cancel only as shown. Do not claim a service is best, fastest, "
-                    + "guaranteed, or high quality unless that exact claim is supported by verified public policy. "
-                    + "If results are ambiguous, ask which platform/service type the customer means. "
-                    + "Do not expose API credentials or internal integration details. "
-                    + "When mentioning matching services in chat text, never use numbered labels like 1, 2, 3. "
-                    + "Identify each option by its exact Service ID (for example: Service ID 4422). "
-                    + "The frontend renders separate cards showing category, ID, full service name and price. "
-                    + "Keep customer-facing text short and do not invent or alter IDs, categories, names or rates."
+                    + "\nIMPORTANT OUTPUT FORMAT: For every service you recommend or mention, show ONLY these three fields: "
+                    + "Service ID, exact full Service Name, and Price / 1,000. Show the exact catalog category as a heading "
+                    + "when available. Put each service in its own separated entry/block. Never use numbered options like 1, 2, 3; "
+                    + "identify each option by Service ID. Do not add separate Min, Max, refill, cancel, speed, delivery, quality, "
+                    + "guarantee, or other specs. If these words/details are already inside the exact full service name, keep "
+                    + "them there unchanged. Do not shorten, paraphrase, duplicate, or embellish service names. "
+                    + "Do not invent or alter IDs, categories, names, or rates. Keep any intro/outro very brief."
                 )
             else:
                 service_context = (
