@@ -407,6 +407,7 @@ async def chat(payload: ChatRequest):
         return {"reply": "Pehli baar order status check karne ke liye apna AryaSMM registered email bhejein. Verify hone ke baad 30 din tak sirf Order ID bhejna hoga."}
 
     service_context = None
+    service_cards = []
     service_intent_words = (
         "service", "services", "price", "rate", "cost", "followers", "views",
         "likes", "subscribers", "instagram", "youtube", "telegram", "tiktok",
@@ -417,6 +418,15 @@ async def chat(payload: ChatRequest):
             catalog = await get_panel_services()
             matches = find_service_matches(latest_user_text, catalog)
             if matches:
+                service_cards = [
+                    {
+                        "service_id": str(item.get("service", "")),
+                        "service_name": str(item.get("name", "")),
+                        "price_per_1000": str(item.get("rate", "")),
+                    }
+                    for item in matches
+                    if item.get("service") is not None and item.get("name") and item.get("rate") is not None
+                ]
                 service_context = (
                     "LIVE PANEL SERVICE CATALOG MATCHES (source: current panel API; use only these exact facts):\n"
                     + json.dumps(matches, ensure_ascii=False)
@@ -467,6 +477,6 @@ async def chat(payload: ChatRequest):
             max_tokens=450,
         )
         reply = response.choices[0].message.content or "Sorry, I could not prepare a reply."
-        return {"reply": reply}
+        return {"reply": reply, "service_cards": service_cards}
     except Exception:
         return {"reply": "Sorry, AI support is temporarily unavailable. Please try again or contact human support."}
