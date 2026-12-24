@@ -421,6 +421,7 @@ async def chat(payload: ChatRequest):
                 service_cards = [
                     {
                         "service_id": str(item.get("service", "")),
+                        "category_name": str(item.get("category", "")),
                         "service_name": str(item.get("name", "")),
                         "price_per_1000": str(item.get("rate", "")),
                     }
@@ -434,8 +435,10 @@ async def chat(payload: ChatRequest):
                     + "guaranteed, or high quality unless that exact claim is supported by verified public policy. "
                     + "If results are ambiguous, ask which platform/service type the customer means. "
                     + "Do not expose API credentials or internal integration details. "
-                    + "Keep your customer-facing text short (1-2 sentences); the frontend will render these "
-                    + "matching services as separate service cards, so do not repeat every field in a long list."
+                    + "When mentioning matching services in chat text, never use numbered labels like 1, 2, 3. "
+                    + "Identify each option by its exact Service ID (for example: Service ID 4422). "
+                    + "The frontend renders separate cards showing category, ID, full service name and price. "
+                    + "Keep customer-facing text short and do not invent or alter IDs, categories, names or rates."
                 )
             else:
                 service_context = (
