@@ -1,6 +1,8 @@
 import os
 import re
 import json
+import asyncio
+import time
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -21,6 +23,8 @@ ADMIN_DIAGNOSTIC_SECRET = os.getenv("ADMIN_DIAGNOSTIC_SECRET", "")
 SMM_PANEL_API_URL = os.getenv("SMM_PANEL_API_URL", "https://aryasmm.com/api/v2")
 SMM_PANEL_API_KEY = os.getenv("SMM_PANEL_API_KEY", "")
 TOKEN_MAX_AGE = 60 * 60 * 24 * 30
+SERVICE_CACHE_TTL = 600  # refresh live panel catalog every 10 minutes
+_service_cache = {"items": None, "fetched_at": 0.0}
 
 ALLOWED_ORIGINS = ["https://aryasmm.com", "https://www.aryasmm.com"]
 app.add_middleware(
@@ -100,9 +104,10 @@ CUSTOMER HANDLING:
 - Be polite, calm, helpful, professional, and concise.
 - Reply in the customer's language: Hindi, Hinglish, or English.
 - Understand the issue first; ask one short clarification if needed.
-- Recommend services only from a verified current catalog. No live catalog is
-  connected yet, so never invent service IDs, prices, availability, speed,
-  quality, guarantees, or seller details.
+- Recommend services only from the live panel catalog supplied in the current
+  request context. Never invent service IDs, prices, availability, speed,
+  quality, guarantees, or seller details. The catalog rate is the panel rate;
+  explain its units only if the panel response or website clearly defines them.
 - Do not promise sales, virality, engagement, or permanent retention.
 - Order information currently comes from an imported snapshot, not live panel data.
 - Refill, cancel, speed-up, refund, and payment actions are not completed by
@@ -213,6 +218,73 @@ async def lookup_order(order_id, email):
             LIMIT 1
         """, str(order_id), email.lower().strip())
         return dict(row) if row else None
+
+
+def fetch_panel_services_sync():
+    """Fetch public-facing service fields from the panel API; never expose the API key."""
+    if not SMM_PANEL_API_KEY:
+        raise RuntimeError("Panel catalog is not configured")
+    payload = urllib.parse.urlencode({"key": SMM_PANEL_API_KEY, "action": "services"}).encode("utf-8")
+    request = urllib.request.Request(
+        SMM_PANEL_API_URL, data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=25) as response:
+        raw = response.read().decode("utf-8", errors="replace")
+    data = json.loads(raw)
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError("Panel catalog returned an API error")
+    if not isinstance(data, list):
+        raise RuntimeError("Unexpected panel catalog response")
+    clean = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        clean.append({
+            "service": str(item.get("service", "")),
+            "name": str(item.get("name", ""))[:500],
+            "category": str(item.get("category", ""))[:200],
+            "rate": str(item.get("rate", "")),
+            "min": str(item.get("min", "")),
+            "max": str(item.get("max", "")),
+            "refill": item.get("refill", False),
+            "cancel": item.get("cancel", False),
+        })
+    return clean
+
+async def get_panel_services():
+    now = time.time()
+    cached = _service_cache["items"]
+    if cached is not None and now - _service_cache["fetched_at"] < SERVICE_CACHE_TTL:
+        return cached
+    items = await asyncio.to_thread(fetch_panel_services_sync)
+    _service_cache["items"] = items
+    _service_cache["fetched_at"] = time.time()
+    return items
+
+def find_service_matches(query, services, limit=8):
+    """Simple keyword relevance; catalog values remain authoritative, not AI guesses."""
+    words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", query) if len(w) > 2]
+    # Common platform/topic synonyms help customer phrasing match panel names.
+    synonym_map = {
+        "followers": ["follower"], "follow": ["follower"],
+        "views": ["view"], "view": ["view"], "likes": ["like"],
+        "subscribers": ["subscriber"], "subs": ["subscriber"],
+        "youtube": ["youtube", "yt"], "instagram": ["instagram", "ig"],
+        "telegram": ["telegram", "tg"], "tiktok": ["tiktok"],
+        "facebook": ["facebook", "fb"],
+    }
+    expanded = set(words)
+    for word in words:
+        expanded.update(synonym_map.get(word, []))
+    scored = []
+    for item in services:
+        text = (item.get("name", "") + " " + item.get("category", "")).lower()
+        score = sum(1 for word in expanded if word in text)
+        if score:
+            scored.append((score, item))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in scored[:limit]]
 
 @app.get("/")
 async def home():
@@ -333,6 +405,39 @@ async def chat(payload: ChatRequest):
 
     if order_id and not verified_email:
         return {"reply": "Pehli baar order status check karne ke liye apna AryaSMM registered email bhejein. Verify hone ke baad 30 din tak sirf Order ID bhejna hoga."}
+
+    service_context = None
+    service_intent_words = (
+        "service", "services", "price", "rate", "cost", "followers", "views",
+        "likes", "subscribers", "instagram", "youtube", "telegram", "tiktok",
+        "facebook", "best", "recommend", "id", "refill", "cancel", "category"
+    )
+    if any(word in latest_user_text.lower() for word in service_intent_words):
+        try:
+            catalog = await get_panel_services()
+            matches = find_service_matches(latest_user_text, catalog)
+            if matches:
+                service_context = (
+                    "LIVE PANEL SERVICE CATALOG MATCHES (source: current panel API; use only these exact facts):\n"
+                    + json.dumps(matches, ensure_ascii=False)
+                    + "\nExplain rates/min/max/refill/cancel only as shown. Do not claim a service is best, fastest, "
+                    + "guaranteed, or high quality unless that exact claim is supported by verified public policy. "
+                    + "If results are ambiguous, ask which platform/service type the customer means. "
+                    + "Do not expose API credentials or internal integration details."
+                )
+            else:
+                service_context = (
+                    "Live panel catalog was fetched but no relevant exact match was found. "
+                    "Ask one clarifying question or direct the customer to the public Services page; "
+                    "do not invent a service ID or rate."
+                )
+        except Exception:
+            service_context = (
+                "Live service catalog could not be fetched for this request. Do not guess service IDs, rates, "
+                "availability, min/max, refill or cancel. Explain briefly that live service lookup is temporarily "
+                "unavailable and refer the customer to the public AryaSMM Services page or human support."
+            )
+        messages.append({"role": "assistant", "content": service_context})
 
     if order_id and verified_email:
         try:
