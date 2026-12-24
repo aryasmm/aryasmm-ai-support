@@ -1,5 +1,9 @@
 import os
 import re
+import json
+import urllib.request
+import urllib.parse
+import urllib.error
 import asyncpg
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +18,8 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 AUTH_SECRET = os.getenv("AUTH_SECRET", "")
 ADMIN_DIAGNOSTIC_SECRET = os.getenv("ADMIN_DIAGNOSTIC_SECRET", "")
+SMM_PANEL_API_URL = os.getenv("SMM_PANEL_API_URL", "https://aryasmm.com/api/v2")
+SMM_PANEL_API_KEY = os.getenv("SMM_PANEL_API_KEY", "")
 TOKEN_MAX_AGE = 60 * 60 * 24 * 30
 
 ALLOWED_ORIGINS = ["https://aryasmm.com", "https://www.aryasmm.com"]
@@ -220,6 +226,44 @@ async def health():
         "database_configured": bool(DATABASE_URL),
         "email_verification_configured": bool(AUTH_SECRET),
     }
+
+@app.get("/panel-services-check")
+async def panel_services_check(x_admin_diagnostic_secret: str | None = None):
+    # Admin-only test: never return the panel API key.
+    if not ADMIN_DIAGNOSTIC_SECRET or x_admin_diagnostic_secret != ADMIN_DIAGNOSTIC_SECRET:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not SMM_PANEL_API_KEY:
+        return {"ok": False, "error": "SMM_PANEL_API_KEY is not configured in Render"}
+
+    payload = urllib.parse.urlencode({"key": SMM_PANEL_API_KEY, "action": "services"}).encode("utf-8")
+    request = urllib.request.Request(
+        SMM_PANEL_API_URL,
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+        if isinstance(data, dict) and data.get("error"):
+            return {"ok": False, "error": str(data.get("error"))[:300]}
+        if not isinstance(data, list):
+            return {"ok": False, "error": "Unexpected API response format", "response_type": type(data).__name__}
+        sample = []
+        for item in data[:5]:
+            if isinstance(item, dict):
+                sample.append({k: item.get(k) for k in ("service", "name", "category", "rate", "min", "max", "refill", "cancel") if k in item})
+        return {"ok": True, "service_count": len(data), "sample_first_5": sample}
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "error": f"Panel API HTTP error {exc.code}"}
+    except urllib.error.URLError:
+        return {"ok": False, "error": "Could not connect to panel API"}
+    except json.JSONDecodeError:
+        return {"ok": False, "error": "Panel API returned non-JSON response"}
+    except Exception:
+        return {"ok": False, "error": "Service API test failed; check Render logs"}
+
 
 @app.get("/db-check")
 async def db_check(x_admin_diagnostic_secret: str | None = None):
